@@ -1,0 +1,30 @@
+# aid-gate-rehearsal's first pre-run (zuul.d/rehearsal.yaml, AIDepartment#2557), before anything writes its key. Trusted,
+# so no pull request changes it. The job holds the rehearsal node's Tailscale key in gate by Kristóf's decision of
+# 2026-12-01, for itself alone: it runs only as aid-gate-rehearsal, in gate, on a proposed change of AIDepartment, which
+# gate admitted only ready, approved by an account with write access and with check passed on its head (AIDepartment's
+# ci/zuul/gate.md). Anything else fails here, and is not retried.
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Where the rehearsal's key may go
+      ansible.builtin.set_fact:
+        rehearsal_allowed: >-
+          {{ zuul.job == 'aid-gate-rehearsal'
+             and zuul.pipeline == 'gate'
+             and zuul.project.canonical_name == 'github.com/kristofk/AIDepartment'
+             and zuul.change is defined }}
+    - name: Do not retry a job refused here
+      zuul_return:
+        data:
+          zuul:
+            retry: false
+      when: not rehearsal_allowed
+    - name: Run only where the rehearsal's key may go
+      ansible.builtin.assert:
+        that: rehearsal_allowed
+        fail_msg: >-
+          {{ zuul.job }} holds the rehearsal node's Tailscale key, and runs only as aid-gate-rehearsal on a pull request
+          of github.com/kristofk/AIDepartment in gate: not on {{ zuul.project.canonical_name }}
+          {{ ('change ' ~ zuul.change) if zuul.change is defined else zuul.ref }} in {{ zuul.pipeline }}
+          (zuul.d/rehearsal.yaml)
+        success_msg: "{{ zuul.job }} may hold the rehearsal's key: change {{ zuul.change | default('') }} in {{ zuul.pipeline }}"

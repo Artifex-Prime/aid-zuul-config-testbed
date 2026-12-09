@@ -16,6 +16,8 @@
 
 # The staging node starts from its image (AIDepartment#1655), before anything is put on it.
 - import_playbook: staging-reset.yaml
+# So does the rehearsal node (AIDepartment#2249).
+- import_playbook: rehearsal-reset.yaml
 
 # Both roles are Zuul's own (zuul/zuul-jobs), reached only after the pipeline guard.
 - hosts: all
@@ -28,3 +30,7 @@
     # Checks out the code: every project of the job, at the state Zuul prepared (the change under test merged onto
     # its branch, and onto the changes ahead of it in the gate).
     - prepare-workspace-git
+
+# The host's available memory as a pod node's job starts, the first half of the job's memory record (memory.yaml,
+# AIDepartment#2694), once the output directories exist.
+- import_playbook: memory-start.yaml

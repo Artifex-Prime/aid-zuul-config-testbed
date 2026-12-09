@@ -29,8 +29,12 @@ def canonical(name):
 
 def check_identity(entries, aid_root):
     sections = {e['section']['name']: e['section'] for e in entries if 'section' in e}
+    # The Kubernetes providers by their connection, one each. The static connection, aid-nodes, has two: staging's and,
+    # since AIDepartment#2249, the rehearsal node's.
     providers = {sections[e['provider']['section']]['connection']: e['provider']
-                 for e in entries if 'provider' in e}
+                 for e in entries if 'provider' in e and 'nodes' not in e['provider']}
+    static_providers = {e['provider']['name']: e['provider'] for e in entries
+                        if 'provider' in e and sections[e['provider']['section']]['connection'] == 'aid-nodes'}
 
     class RetainedStaticNodes(unittest.TestCase):
         def test_retained_static_nodes_cannot_satisfy_disposable_requests(self):
@@ -116,9 +120,13 @@ def check_identity(entries, aid_root):
             fixture = load(aid_root / 'ci/zuul/testbed/providers.yaml')
             fixture_labels = {e['label']['name'] for e in fixture if 'label' in e}
             self.assertTrue({check, gate, 'aid-staging-node'} <= fixture_labels)
-            static = providers['aid-nodes']
-            self.assertEqual(static['name'], 'aid-thunderbox-staging')
-            self.assertEqual([n['label'] for n in static['nodes']], ['aid-staging-node'])
+            self.assertEqual(sorted(static_providers), ['aid-thunderbox-rehearsal', 'aid-thunderbox-staging'])
+            # AIDepartment#2695: none while both VM nodes are retired (provider_pins.STATIC_NODES_RETIRED), each its own
+            # label once they are back.
+            from provider_pins import STATIC_NODES_RETIRED
+            for name, label in (('aid-thunderbox-staging', 'aid-staging-node'), ('aid-thunderbox-rehearsal', 'aid-rehearsal-node')):
+                self.assertEqual([n['label'] for n in static_providers[name]['nodes']], [] if STATIC_NODES_RETIRED else [label])
+                self.assertEqual([l['name'] for l in static_providers[name]['labels']], [label])
 
     result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(RetainedStaticNodes))
     if not result.wasSuccessful():

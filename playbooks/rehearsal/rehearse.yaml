@@ -1,0 +1,50 @@
+# aid-gate-rehearsal's run (zuul.d/rehearsal.yaml, AIDepartment#2557): on the rehearsal node, from the release pull
+# request's checkout as gate prepared it, AIDepartment's ci/zuul/rehearse.sh rehearses the candidate, with the rehearsal's
+# Tailscale key (the secret aid_rehearsal_tailscale) in a 0600 file. deploy/test/rehearsal/run.sh removes the file right
+# after the one tailnet sign-in, before any release's image runs; it is removed here again, whatever happened, and the
+# node is reset after the job (playbooks/base/cleanup.yaml). What the rehearsal found goes to the build's logs, under
+# rehearsal/. The script's exit status is the job's: the verdict, once AIDepartment's ci/install-rehearsal.json
+# requires it.
+- hosts: rehearsal
+  gather_facts: false
+  # The node's pinned host key, strictly (AIDepartment#2695): Zuul's inventory has StrictHostKeyChecking=false for a node
+  # it scanned no key for, which these two labels are; playbooks/base/node-host-key.yaml put the pin in known_hosts.
+  vars:
+    ansible_ssh_common_args: "-o StrictHostKeyChecking=yes"
+  tasks:
+    - name: The install rehearsal
+      block:
+        - name: The rehearsal's folder, the job user's alone
+          ansible.builtin.file:
+            path: "{{ rehearsal_work }}"
+            state: directory
+            mode: "0700"
+        - name: The rehearsal's findings, with the build's logs
+          ansible.builtin.file:
+            path: "{{ ansible_user_dir }}/zuul-output/logs/rehearsal"
+            state: directory
+            mode: "0755"
+        - name: The rehearsal's Tailscale key, for its one sign-in
+          ansible.builtin.copy:
+            content: "{{ aid_rehearsal_tailscale.authkey }}"
+            dest: "{{ rehearsal_work }}/authkey"
+            mode: "0600"
+          no_log: true
+        - name: ci/zuul/rehearse.sh
+          ansible.builtin.command:
+            argv:
+              - ./ci/zuul/rehearse.sh
+              - "{{ ansible_user_dir }}/zuul-output/logs/release-candidate-artifacts.json"
+              - "{{ ansible_user_dir }}/zuul-output/logs/rehearsal"
+            chdir: "{{ zuul.project.src_dir }}"
+          environment:
+            REHEARSAL_AUTHKEY_FILE: "{{ rehearsal_work }}/authkey"
+            # The time the run has at the least: Zuul counts the job's timeout from its start, and the pre-runs end
+            # within the pre-timeout (zuul.d/rehearsal.yaml). The script stops the rehearsal before then and reports
+            # it incomplete.
+            REHEARSAL_TIME_LEFT: "{{ zuul.timeout | int - zuul.pre_timeout | int }}"
+      always:
+        - name: The rehearsal's Tailscale key removed from the node
+          ansible.builtin.file:
+            path: "{{ rehearsal_work }}/authkey"
+            state: absent

@@ -1,0 +1,92 @@
+# The release gate's VM starts (AIDepartment#2695; playbooks/vm/start.yaml): the staging and rehearsal VMs run only in
+# a release's gate, so each node's job is preceded by a node-less job that starts its VM, leased, and waits until it
+# answers SSH; Zuul's setup reaches a node before the job's first playbook. AIDepartment's gate lists both (its
+# ci/zuul/zuul.d/project.yaml) and its plan names them with the job they start the VM for (ci/zuul/gate.mjs: staging,
+# rehearsal); its aid-gate-staging depends on aid-gate-start-staging, and aid-gate-rehearsal (rehearsal.yaml) on
+# aid-gate-start-rehearsal. They are defined here, final, because they reach ThunderBox's VM nodes from the executor
+# (trusted), as the base job's resets do.
+
+- job:
+    name: aid-gate-start-staging
+    parent: base
+    description: |
+      The staging node's VM started, leased, and answering SSH, just before AIDepartment's aid-gate-staging (its own
+      dependencies, so the VM runs no longer than staging needs it).
+    final: true
+    allowed-projects: [Artifex-Prime/aid-zuul-testbed]
+    nodeset: {nodes: []}
+    workspace-checkout: false
+    attempts: 1
+    timeout: 900
+    run: playbooks/vm/start.yaml
+    vars:
+      vm_node: staging
+    # aid-gate-staging's own (AIDepartment's ci/zuul/zuul.d/jobs.yaml): the plan, and the image jobs that fill its pins.
+    dependencies: [aid-gate-plan, {name: aid-gate-aid-images, soft: true}, {name: aid-gate-image-template, soft: true}, {name: aid-gate-image-t3codebox, soft: true}, {name: aid-gate-image-preview, soft: true}, {name: aid-gate-image-changedetection, soft: true}]
+
+- job:
+    name: aid-gate-start-rehearsal
+    parent: base
+    description: |
+      The rehearsal node's VM started, leased, and answering SSH, after every other voting job of AIDepartment's gate,
+      staging's among them, and just before aid-gate-rehearsal: one release VM at a time beside a drained k3s node.
+    final: true
+    allowed-projects: [Artifex-Prime/aid-zuul-testbed]
+    nodeset: {nodes: []}
+    workspace-checkout: false
+    attempts: 1
+    timeout: 900
+    run: playbooks/vm/start.yaml
+    vars:
+      vm_node: rehearsal
+      # Its VM starts only once the staging VM, which staging's cleanup left leased for two minutes, is stopped.
+      vm_stop_before: staging
+    # It runs last in a release's gate (AIDepartment#2695, the operator's answer of 2026-12-02): after every other job of
+    # AIDepartment's gate, so the k3s node is drained and the staging VM's job is over while the rehearsal VM runs.
+    # ThunderBox's 31 GiB fits a release only one VM at a time (AIDepartment#2558, the owner's plan; its
+    # internal/research/thunderbox-memory-budget.md, section 6). The rest are soft: a job the plan leaves out holds
+    # nothing up. But a failed one, soft or not, skips this job and so the rehearsal (Zuul 14.3.0's QueueItem.setResult),
+    # which a voting failure makes harmless (the gate fails) and a non-voting one would not (the gate passes without its
+    # rehearsal): so no non-voting job is listed. The list is every job of AIDepartment's gate (its
+    # ci/zuul/zuul.d/project.yaml) but the plan, the images the rehearsal rehearses, the two start jobs, the rehearsal
+    # and the non-voting quarantine runs, which AIDepartment's plan leaves out of a release's gate; tests/test_rehearsal.py
+    # holds its shape and runs it through Zuul's own job graph. Keep it in step, in this order (as AIDepartment's
+    # ci/zuul/gate.mjs says beside its list):
+    #   - a job new in that gate is added here after it merges there; until then it only runs beside the rehearsal;
+    #   - a job leaving that gate, or renamed, leaves here first: Zuul looks up every name of a soft dependency when it
+    #     freezes a buildset's jobs, and a name no job has fails every gate run of AIDepartment with a config error.
+    dependencies:
+      - aid-gate-plan
+      - aid-gate-aid-images
+      - {name: aid-bazel-everything, soft: true}
+      - {name: aid-bazel-graph, soft: true}
+      - {name: aid-gate-ingress, soft: true}
+      - {name: aid-gate-image-beeper, soft: true}
+      - {name: aid-gate-image-browser, soft: true}
+      - {name: aid-gate-image-build-farm-ui, soft: true}
+      - {name: aid-gate-image-changedetection, soft: true}
+      - {name: aid-gate-image-clock, soft: true}
+      - {name: aid-gate-image-cloudflare, soft: true}
+      - {name: aid-gate-image-digitalocean, soft: true}
+      - {name: aid-gate-image-fastmail, soft: true}
+      - {name: aid-gate-image-gatus, soft: true}
+      - {name: aid-gate-image-github, soft: true}
+      - {name: aid-gate-image-hetzner, soft: true}
+      - {name: aid-gate-image-kit, soft: true}
+      - {name: aid-gate-image-nextcloud, soft: true}
+      - {name: aid-gate-image-preview, soft: true}
+      - {name: aid-gate-image-queue, soft: true}
+      - {name: aid-gate-image-ssh, soft: true}
+      - {name: aid-gate-image-stdio-mcp, soft: true}
+      - {name: aid-gate-image-t3codebox, soft: true}
+      - {name: aid-gate-image-tailscale, soft: true}
+      - {name: aid-gate-image-template, soft: true}
+      - {name: aid-gate-image-thunderbox, soft: true}
+      - {name: aid-gate-image-webhook-relay, soft: true}
+      - {name: aid-gate-image-zuul, soft: true}
+      - {name: aid-gate-image-zuul-ui, soft: true}
+      - {name: aid-gate-farm-worker, soft: true}
+      - {name: aid-gate-zuul-node-image, soft: true}
+      - {name: aid-gate-infra-build-farm, soft: true}
+      - {name: aid-gate-infra-zuul, soft: true}
+      - {name: aid-gate-staging, soft: true}

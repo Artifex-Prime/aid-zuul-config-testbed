@@ -1,0 +1,52 @@
+# AIDepartment#2694: each job pod's memory record, the base job's first post-run (zuul.d/jobs.yaml), so after every
+# playbook of the job's own and before post-logs.yaml stores the logs. On a pod node (a label aid-…-pod-node) it writes
+# ~/zuul-output/logs/job-memory.json: the node's label and the job; the host's MemAvailable as the pod started
+# (memory-start.yaml) and now; and the pod's cgroup v2 memory.peak, memory.max and memory.events as the kernel gives
+# them. A pod has one container, and inside it /sys/fs/cgroup is that container's cgroup, so memory.peak is the pod's
+# peak over its life so far, which is the job's. AIDepartment's ci/zuul/memory-peaks.mjs reads these records from the
+# log store and derives the launcher's admission figures from them (its ci/zuul/memory-admission.md).
+#
+# The record is measurement, not a control: a job could overwrite its own, as it can write anything in its logs. Nothing
+# here may fail a job: a record that can't be made is skipped, and says why in the build's log.
+
+- hosts: all
+  gather_facts: false
+  tasks:
+    - name: The job pod's memory record
+      when: nodepool.label | default('') is match('aid-.+-pod-node$')
+      block:
+        - name: Read the host's memory
+          ansible.builtin.slurp:
+            src: /proc/meminfo
+          register: memory_meminfo
+        - name: Read the pod's memory counters
+          ansible.builtin.slurp:
+            src: "/sys/fs/cgroup/{{ item }}"
+          loop: [memory.peak, memory.max, memory.events]
+          register: memory_cgroup
+        - name: Read the record's start
+          ansible.builtin.slurp:
+            src: ~/zuul-output/logs/job-memory-start.json
+          register: memory_start
+          failed_when: false
+        - name: Write the job's memory record
+          ansible.builtin.copy:
+            dest: ~/zuul-output/logs/job-memory.json
+            mode: "0644"
+            content: >-
+              {{ {'version': 1, 'label': nodepool.label, 'job': zuul.job, 'pipeline': zuul.pipeline,
+                  'build': zuul.build,
+                  'start': (memory_start.content | b64decode | from_json) if memory_start.content is defined else None,
+                  'end': {'at': now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ'),
+                          'memAvailable': memory_meminfo.content | b64decode | regex_search('(?m)^MemAvailable:.*$')},
+                  'cgroup': dict(memory_cgroup.results | map(attribute='item')
+                                 | zip(memory_cgroup.results | map(attribute='content') | map('b64decode')))}
+                 | to_json }}
+        - name: Remove the record's start, now in the record
+          ansible.builtin.file:
+            path: ~/zuul-output/logs/job-memory-start.json
+            state: absent
+      rescue:
+        - name: No memory record for this job
+          ansible.builtin.debug:
+            msg: "The job's memory record is skipped: {{ ansible_failed_result.msg | default('unknown') }}"

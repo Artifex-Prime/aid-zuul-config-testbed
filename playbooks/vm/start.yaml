@@ -1,0 +1,77 @@
+# The release gate's VM start (AIDepartment#2695): the run of aid-gate-start-staging and aid-gate-start-rehearsal
+# (zuul.d/vm.yaml), on the executor. Zuul runs Ansible's setup on every node of a job before its first playbook and
+# reschedules the job when a node doesn't answer, so the staging and rehearsal nodes' VMs must be running before their
+# jobs begin; outside a release they hold no memory (the owner's plan, AIDepartment#2558). This resets the job's VM
+# with a lease (ThunderBox's ci/<node>/vm.py: POST /reset?for=<seconds>) and returns only once the VM runs and its
+# sshd answers, so the node's job never meets a VM still booting. The lease covers the wait until that job's own reset
+# (playbooks/base/staging-reset.yaml, rehearsal-reset.yaml), which leases it again; if the gate is abandoned first, the
+# VM ends by itself when this lease runs out.
+#
+# One release VM at a time (AIDepartment#2558): with vm_stop_before, the other node's VM is stopped first, and this
+# waits until its /status says it neither runs nor is wanted, before starting this one. The rehearsal's start sets it to
+# staging: it runs only once aid-gate-staging has ended, but that job's cleanup leaves a fresh staging VM leased for two
+# minutes (Artifex-Prime's review of #54). Stopping it then is safe: staging is done, or wasn't planned.
+#
+# The two nodes are named here, not by a job's variables: vm_node and vm_stop_before pick from them, and anything else
+# is refused.
+- hosts: localhost
+  gather_facts: false
+  vars:
+    vm_nodes:
+      staging: staging-node.zuul-staging.svc.cluster.local
+      rehearsal: rehearsal-node.zuul-staging.svc.cluster.local
+    # The start job's lease: the gate's jobs between this one and the node's job are done when this runs (its
+    # dependencies), so the node's job starts within minutes; an hour is room for a loaded executor.
+    vm_start_lease: 3600
+    vm_ssh_port: 22
+    vm_status_retries: 60
+    vm_status_delay: 5
+    vm_ssh_timeout: 600
+  tasks:
+    - name: Only the staging or the rehearsal node
+      ansible.builtin.assert:
+        that:
+          - vm_node | default('') in vm_nodes
+          - vm_stop_before is not defined or (vm_stop_before in vm_nodes and vm_stop_before != vm_node)
+        fail_msg: "vm_node must be one of {{ vm_nodes | list }}, and vm_stop_before another of them"
+
+    - name: Stop the other node's VM first, one release VM at a time
+      ansible.builtin.uri:
+        url: "http://{{ vm_nodes[vm_stop_before] }}:8080/stop"
+        method: POST
+        timeout: 60
+      when: vm_stop_before is defined
+
+    - name: Wait until the other node's VM neither runs nor is wanted
+      ansible.builtin.uri:
+        url: "http://{{ vm_nodes[vm_stop_before] }}:8080/status"
+        return_content: true
+        timeout: 30
+      register: vm_other
+      until: vm_other.json is defined and not (vm_other.json.running | default(true)) and not (vm_other.json.wanted | default(true))
+      retries: "{{ vm_status_retries }}"
+      delay: "{{ vm_status_delay }}"
+      when: vm_stop_before is defined
+
+    - name: Start the node's VM afresh from its image, leased
+      ansible.builtin.uri:
+        url: "http://{{ vm_nodes[vm_node] }}:8080/reset?for={{ vm_start_lease }}"
+        method: POST
+        timeout: 60
+
+    - name: Wait until its VM runs
+      ansible.builtin.uri:
+        url: "http://{{ vm_nodes[vm_node] }}:8080/status"
+        return_content: true
+        timeout: 30
+      register: vm_status
+      until: vm_status.json is defined and vm_status.json.running | default(false)
+      retries: "{{ vm_status_retries }}"
+      delay: "{{ vm_status_delay }}"
+
+    - name: Wait until its sshd answers
+      ansible.builtin.wait_for:
+        host: "{{ vm_nodes[vm_node] }}"
+        port: "{{ vm_ssh_port | int }}"
+        search_regex: "SSH-2.0-"
+        timeout: "{{ vm_ssh_timeout | int }}"

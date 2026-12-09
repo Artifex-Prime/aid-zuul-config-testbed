@@ -1,4 +1,7 @@
 # The tests' tools (README.md, "Tests"): Ansible as Zuul 14.3.0 runs it (its default, Ansible 11, is ansible-core
-# 2.18), and cryptography, which github-app-token.py takes from Ansible's own dependencies.
+# 2.18), cryptography, which github-app-token.py takes from Ansible's own dependencies, and paramiko, Zuul's own SSH
+# library (zuul 14.3.0 requires paramiko>=2.0.1), for test_playbooks.py's stand-in sshd of the VM nodes
+# (AIDepartment#2695).
 ansible-core>=2.18,<2.19
 cryptography
+paramiko>=2.0.1

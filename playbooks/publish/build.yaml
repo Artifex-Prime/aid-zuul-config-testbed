@@ -8,3 +8,5 @@
         publish_stage: build
         publish_permissions: "{{ publish_stages.build.permissions }}"
         publish_pusher: "{{ publish_stages.build.pusher | default(false) }}"
+        publish_candidate: "{{ publish_stages.build.candidate | default(false) }}"
+        publish_image_candidates: "{{ publish_stages.build.image_candidates | default('') }}"

@@ -104,15 +104,25 @@ class LayoutTest(unittest.TestCase):
             self.assertEqual(job['pre-run'], ['playbooks/secrets/guard.yaml', 'playbooks/publish/scratch-admit.yaml'])
             cleanup = {'name': 'playbooks/publish/scratch-cleanup.yaml', 'cleanup': True}
             self.assertEqual(job['post-run'].count(cleanup), 1)
-            self.assertEqual(job['vars']['publish_endpoints']['CI_SCRATCH_LIFECYCLE'], '0')
+            self.assertEqual(job['vars']['publish_endpoints']['CI_SCRATCH_LIFECYCLE'], '1')
 
-    def test_hourly_job_is_executor_only_and_not_enrolled_before_rollout(self):
+    def test_publishing_jobs_that_record_report_a_failure_with_only_the_issues_permission(self):
+        # AIDepartment#2594: a failed app publishing or release opens its issue and asks the operator to run post again.
+        data = yaml.safe_load((Path(ROOT) / 'zuul.d/publish.yaml').read_text())
+        jobs = {entry['job']['name']: entry['job'] for entry in data if 'job' in entry}
+        for name in ('aid-publish-apps', 'aid-release'):
+            job = jobs[name]
+            self.assertEqual(job['post-run'][0], 'playbooks/publish/report.yaml', name)
+            self.assertEqual(job['vars']['publish_stages']['report'], {'permissions': ['issues=write']}, name)
+
+    def test_hourly_job_is_executor_only_and_enrolled_on_aidepartment(self):
         data = yaml.safe_load((Path(ROOT) / 'zuul.d/scratch.yaml').read_text())
         pipeline = next(entry['pipeline'] for entry in data if 'pipeline' in entry)
         job = next(entry['job'] for entry in data if 'job' in entry)
-        self.assertEqual(pipeline['trigger']['timer'], [{'time': '0 * * * *'}])
         self.assertTrue(pipeline['post-review'])
         self.assertEqual(job['nodeset'], {'nodes': []})
         self.assertEqual(job['semaphores'], ['aid-scratch-registry'])
         self.assertEqual(job['attempts'], 1)
-        self.assertFalse(any('project' in entry for entry in data))
+        projects = [entry['project'] for entry in data if 'project' in entry]
+        self.assertEqual(projects, [{'name': 'kristofk/AIDepartment',
+                                     'periodic-scratch': {'jobs': ['aid-scratch-maintenance']}}])

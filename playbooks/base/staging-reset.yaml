@@ -9,16 +9,19 @@
   tasks:
     - name: Start the staging node's VM afresh from its image
       ansible.builtin.uri:
-        url: "http://staging-node.zuul-staging.svc.cluster.local:8080/reset"
+        # Leased for the job's whole run (AIDepartment#2695): its timeout, 2 h, and its pre-runs', with room; the cleanup
+        # leases it again, briefly, and the VM ends by itself when that runs out.
+        url: "http://staging-node.zuul-staging.svc.cluster.local:8080/reset?for=10800"
         method: POST
         timeout: 60
       when: groups['all'] | map('extract', hostvars) | map(attribute='ansible_host', default='') | select('equalto', 'staging-node.zuul-staging.svc.cluster.local') | list | length > 0
 
+# Then its host key, pinned and proven before any job playbook connects (node-host-key.yaml, AIDepartment#2695).
 - hosts: all
   gather_facts: false
+  vars_files:
+    - node-host-keys.yaml
   tasks:
-    - name: Wait for the staging node's new VM
-      ansible.builtin.wait_for_connection:
-        delay: 5
-        timeout: 300
+    - name: Pin and prove the staging node's host key on its new VM
+      ansible.builtin.include_tasks: node-host-key.yaml
       when: ansible_host | default('') == 'staging-node.zuul-staging.svc.cluster.local'

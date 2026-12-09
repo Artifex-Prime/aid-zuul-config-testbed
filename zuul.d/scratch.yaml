@@ -1,5 +1,5 @@
 # Hourly age fallback: no node, no push, and the same job-wide exclusion as gate/post.
-# The project job is deliberately not enrolled until the operator's final activation step.
+# Enrolled below for the coordinated activation (AIDepartment#1817, ThunderBox#133 step 6).
 - pipeline:
     name: periodic-scratch
     description: Hourly scratch-registry maintenance under producer exclusion.
@@ -21,5 +21,11 @@
     timeout: 300
     run: playbooks/scratch/maintenance.yaml
 
-# Activation: add aid-scratch-maintenance to kristofk/AIDepartment's periodic-scratch
-# jobs only in the coordinated rollout window, then set post/gate lifecycle to 1 last.
+# Activation (AIDepartment#1817): merged only in the coordinated rollout window, together with post's
+# CI_SCRATCH_LIFECYCLE "1" (publish.yaml); gate's endpoints are set by the operator in the same window.
+# Rollback: remove this enrolment and set post's lifecycle back to "0" before the service is removed.
+- project:
+    name: kristofk/AIDepartment
+    periodic-scratch:
+      jobs:
+        - aid-scratch-maintenance

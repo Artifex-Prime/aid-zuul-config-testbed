@@ -24,7 +24,7 @@ check_pins(entries, args.launcher.resolve().parents[3])
 check_identity(entries, args.launcher.resolve().parents[3])
 by_kind = {kind: {entry[kind]['name']: entry[kind] for entry in entries if kind in entry} for kind in ['section', 'provider', 'image', 'label', 'flavor']}
 for name, stanza in by_kind['provider'].items():
-    if name == 'aid-thunderbox-staging': continue
+    if name in ('aid-thunderbox-staging', 'aid-thunderbox-rehearsal'): continue
     config = copy.deepcopy(by_kind['section'][stanza['section']])
     config.update(copy.deepcopy(stanza))
     for kind in ['image', 'label', 'flavor']:
@@ -42,7 +42,7 @@ for name, stanza in by_kind['provider'].items():
     assert (label['name'], image['name']) == (KUBERNETES[name]['label'], KUBERNETES[name]['image'])
     assert not label['reuse'] and label['slots'] == 1
     assert image['connection_type'] == 'ssh' and image['connection_port'] == 2222
-print('All four bounded Kubernetes providers pass the Zuul 14.3 schema on their pinned connections; three check pods, one gate, one gate compute and one post, one slot per pod, no reuse, SSH on 2222.')
+print('All four bounded Kubernetes providers pass the Zuul 14.3 schema on their pinned connections; four check pods, one gate, one gate compute and one post, one slot per pod, no reuse, SSH on 2222.')
 
 check_labels(ssh_labels)
 print('All four real provider labels scanned SSH host keys; executor known_hosts populated without disabling strict checking.')

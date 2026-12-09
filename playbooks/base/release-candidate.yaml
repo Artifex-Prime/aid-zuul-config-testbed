@@ -1,0 +1,27 @@
+# The base job's post-run after the logs (zuul.d/jobs.yaml), for AIDepartment's aid-gate-aid-images: a release's
+# candidate (AIDepartment#2556; its ci/zuul/publish.md, "Promotion"). The job, for a pull request that raises VERSION,
+# kept the images it built and checked and wrote their record to its logs, aid-release-candidate.json, which
+# fetch-output brought to the executor. That record is untrusted code's claim, and so is anything the job's playbooks
+# returned with zuul_return.
+#
+# This is the job's last playbook but cleanup.yaml (a child's post-run and cleanup playbooks all run before base's), and
+# Zuul reads the job's result file only after its last playbook. So here, trusted, the result file loses every artifact
+# named aid-release-candidate the job's own playbooks returned, in any pipeline and whatever the result: only this step
+# names one. Then, in gate after a success, the record is refused unless its tree is the tree of the state Zuul's
+# merger prepared for the item, on the executor, and is added as the build's artifact aid-release-candidate, which
+# aid-release's build stage finds by the merged commit's tree (playbooks/publish/stage.yaml).
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: The release candidate's artifact, from this step alone, bound to the tree Zuul prepared
+      when:
+        - zuul.job == 'aid-gate-aid-images'
+        - zuul.project.canonical_name == 'github.com/kristofk/AIDepartment'
+      ansible.builtin.command:
+        argv: >-
+          {{ [ansible_playbook_python, playbook_dir ~ '/../publish/release-candidate.py', 'bind',
+              '--results', zuul.executor.result_data_file,
+              '--record', zuul.executor.log_root ~ '/aid-release-candidate.json',
+              '--src', zuul.executor.work_root ~ '/' ~ zuul.project.src_dir]
+             + (['--bind'] if zuul.pipeline == 'gate' and zuul_success | default(false) | bool else []) }}
+      changed_when: false

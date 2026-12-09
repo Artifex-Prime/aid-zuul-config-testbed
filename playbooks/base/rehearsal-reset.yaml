@@ -1,0 +1,28 @@
+# AIDepartment#2249: the rehearsal node (AIDepartment's deploy/zuul/rehearsal-node/, label aid-rehearsal-node) is a VM on
+# ThunderBox that starts from the same image every time it is reset (ThunderBox#137), as the staging node does
+# (staging-reset.yaml): a rehearsal builds a whole AID host there and holds the Tailscale key while it runs, so no job may
+# find what the one before it left. pre.yaml imports this before the checkout, and cleanup.yaml resets it again after the
+# job. The node is named here, not by a variable, so that no job's variables can point the reset elsewhere. Every other
+# node is left alone.
+
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Start the rehearsal node's VM afresh from its image
+      ansible.builtin.uri:
+        # Leased for the job's whole run (AIDepartment#2695): its timeout, 2 h, and its pre-runs', with room; the cleanup
+        # leases it again, briefly, and the VM ends by itself when that runs out.
+        url: "http://rehearsal-node.zuul-staging.svc.cluster.local:8080/reset?for=10800"
+        method: POST
+        timeout: 60
+      when: groups['all'] | map('extract', hostvars) | map(attribute='ansible_host', default='') | select('equalto', 'rehearsal-node.zuul-staging.svc.cluster.local') | list | length > 0
+
+# Then its host key, pinned and proven before any job playbook connects (node-host-key.yaml, AIDepartment#2695).
+- hosts: all
+  gather_facts: false
+  vars_files:
+    - node-host-keys.yaml
+  tasks:
+    - name: Pin and prove the rehearsal node's host key on its new VM
+      ansible.builtin.include_tasks: node-host-key.yaml
+      when: ansible_host | default('') == 'rehearsal-node.zuul-staging.svc.cluster.local'

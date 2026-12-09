@@ -8,8 +8,9 @@ the jobs with secrets and their secrets (AIDepartment#1351). AIDepartment's own 
 | --- | --- |
 | [`zuul.d/pipelines.yaml`](zuul.d/pipelines.yaml) | `check`, `check-external` and `gate`, reported as check runs of the App `aid-zuul`, and `hold`, which takes a pull request out of `gate` and reports nothing. AIDepartment's `ci/zuul/gate.md` says how `gate` and `hold` do what Mergify does. `post` after a merge, and `periodic-0200` and `periodic-0300` at 02:00 and 03:00 UTC, all post-review (AIDepartment's `ci/zuul/publish.md`) |
 | [`zuul.d/jobs.yaml`](zuul.d/jobs.yaml) | `base`, every job's parent: one build node, a 2-hour timeout, the checkout, and the build's logs kept (AIDepartment deploy/zuul/web.md) |
-| [`playbooks/base/`](playbooks/base) | the base job's playbooks, the staging node's reset among them |
+| [`playbooks/base/`](playbooks/base) | the base job's playbooks, the staging and rehearsal nodes' resets, those two nodes' pinned SSH host keys (`node-host-keys.yaml`, AIDepartment#2695) and each pod node's memory record (`memory-start.yaml`, `memory.yaml`) among them |
 | [`zuul.d/project.yaml`](zuul.d/project.yaml) | this repository's own `check`, which validates a pull request here and runs nothing |
+| [`zuul.d/vm.yaml`](zuul.d/vm.yaml), [`playbooks/vm/`](playbooks/vm) | the release gate's VM starts (AIDepartment#2695): `aid-gate-start-staging` and `aid-gate-start-rehearsal`, node-less, start the staging or rehearsal node's VM with a lease and wait until it answers SSH, before that node's job, whose setup needs it running. Every reset of those VMs is leased (`?for=<seconds>`), so outside a release they hold no memory, even after an abandoned gate |
 | [`zuul.d/release.yaml`](zuul.d/release.yaml) | `aid-release-credentials`, the release's credential check, and where it runs: `post` for AIDepartment |
 | `zuul.d/secrets.yaml` | the secrets, each encrypted for this project's key by AIDepartment's `deploy/zuul/encrypt-secret.sh` |
 | [`playbooks/secrets/guard.yaml`](playbooks/secrets/guard.yaml) | the pre-run of every job with a secret |
@@ -17,7 +18,7 @@ the jobs with secrets and their secrets (AIDepartment#1351). AIDepartment's own 
 | [`zuul.d/publish.yaml`](zuul.d/publish.yaml) | what publishes from AIDepartment's `main` (AIDepartment#1350): `aid-publish-apps`, `aid-release` and `aid-publish-images` for `post`, on the post node, and `aid-nightly-report` for the periodic pipelines. They run for AIDepartment from step 4 of AIDepartment's `ci/zuul/publish.md`, "Turning it on", and publish nothing while its `ci/publisher` names Actions |
 | [`playbooks/publish/`](playbooks/publish) | their stages: AIDepartment's script for the job, one stage per playbook, each with only the credentials it uses (`stage.yaml`) |
 | [`playbooks/nightly/`](playbooks/nightly) | the nightly's result, to AIDepartment's `ci-nightly` issue |
-| [`tests/`](tests) | the tests of the release's credential check, of the guard and of the staging node's reset ([Tests](#tests)) |
+| [`tests/`](tests) | the tests of the release's credential check, of the guard, of the staging and rehearsal nodes' resets and of the publishing stages ([Tests](#tests)) |
 
 ## Trusted
 
@@ -44,6 +45,9 @@ define no pipeline and no base job, and Zuul refuses either with a configuration
 - Zuul's `check` on the pull request reports a configuration error, if any, before the merge.
 - After the merge, `curl <zuul-web>/api/tenant/aid/config-errors` is empty if it loaded.
 
+For a dedicated ThunderBox CI node maintenance window, follow the
+[automatic admission procedure](maintenance/README.md).
+
 ## Nightly admission (AIDepartment#2051)
 
 The periodic pipelines use high precedence and gate uses normal: once a running compute
@@ -67,14 +71,14 @@ No provider, quota or live cluster change is part of this patch.
 ## The build node
 
 `zuul.d/providers.yaml` allocates disposable Kubernetes pods for `aid-check-pod-node`, `aid-gate-pod-node` and `aid-post-pod-node`
-(AIDepartment#1698). The check provider has three pod slots (AIDepartment#1862, #1885), gate and post one each; every provider has `reuse: false` and a separate connection/namespace:
+(AIDepartment#1698). The check provider has four pod slots (AIDepartment#2558; three since AIDepartment#1862, #1885), gate and post one each; every provider has `reuse: false` and a separate connection/namespace:
 `aid-check-pods` / `zuul-nodes`, `aid-gate-pods` / `zuul-gate`, and `aid-post-pods` / `zuul-post`. Provider and label names are distinct from the retired static nodes (AIDepartment#1754). Post-review publishing stays on the post identity and never uses the PR node's farm credential.
 
 AIDepartment's pinned launcher adds fixed-namespace support to Zuul 14.3's Kubernetes driver. The admin-owned
 `PodTemplate/job-node` supplies the checked image, resource budget, security, mounts and service account. The
 provider's `spec: {}` satisfies the upstream label schema; the launcher never uses it as a job-controlled pod spec.
 The launcher can create/delete pods and read the template in the three bounded namespaces, but cannot create
-namespaces, modify policy/RBAC/templates, or read Secrets. The namespace quotas admit three check pods and one gate and one post pod, matching each provider's limit; jobs queue in
+namespaces, modify policy/RBAC/templates, or read Secrets. The namespace quotas admit four check pods (three until AIDepartment#2558) and one gate and one post pod, matching each provider's limit; jobs queue in
 Zuul. Pods and their homes/processes are deleted after every job. Shared caches are read-only to jobs.
 
 The Docker staging VM stays on `aid-nodes`' static provider as `aid-staging-node`: the base job resets its snapshot
@@ -100,6 +104,24 @@ The executor's existing SSH key remains in its Secret; node templates mount each
 and SSH host key. Only staging keeps its static provider host-key pin. The coordinated launcher overrides the Kubernetes label's kubectl default to enable SSH host-key checking.
 Its real nodescan must connect and populate the executor's known_hosts before the job starts; inventory never
 sets `StrictHostKeyChecking=false` for these nodes. Private keys remain in AID's keychain/Kubernetes Secrets.
+
+## Re-registering a static node (AIDepartment#2695)
+
+Zuul 14.3.0's launcher registers a static node once, from its label as it is then (`host-key-checking` among the
+rest), under an id made of its provider, name, port and user. It keeps that record while the node stays in its
+provider, whatever the label becomes, and a launcher restart or a reconfiguration doesn't change it. So a label change
+reaches a static node only through a new record, in two merges in one quiet window (AIDepartment's queue `freeze`):
+
+1. The node leaves its provider (`nodes: []`). The launcher deregisters the record and deletes it. Check that zuul-web
+   no longer lists it:
+   `curl -s http://zuul-web:9000/api/tenant/aid/nodes | jq -r '.[] | select(.label == "aid-staging-node" or .label == "aid-rehearsal-node") | .uuid'`
+   prints nothing. Until step 2 no job gets the label.
+2. The node comes back with its changed label. The launcher registers it afresh under the same id. The same command
+   prints the id again, and its `state_time` is later than step 1's merge.
+
+`tests/test_node_records.py` runs Zuul's own `_registerStaticNodes` and `_deRegisterStaticNodes` against this
+configuration. In the first step both VM nodes' records are deregistered; in the second both are registered again with
+their labels' `host-key-checking`.
 
 ## AID events (#1349)
 
@@ -157,14 +179,66 @@ is why the tests run Zuul's plugins.
   `TMP`, removed afterwards; and that the key, a JWT or the token reaches neither Ansible's output, nor the build's log,
   nor the console log. It also runs `playbooks/secrets/guard.yaml`: a merged ref in its pipeline and for its project
   passes, and a change, another pipeline or another project fails without a retry. And it checks that its Ansible is
-  Zuul's: a `no_log` command task registers no output. And it runs `playbooks/base/staging-reset.yaml` and `cleanup.yaml`
-  against a stand-in for the staging node's reset: a job with the staging node posts one reset and waits for the node, a
-  job without it posts none, and the base job resets after the guard, before the checkout, and in its last post-run, marked `cleanup`. `zuul_return` is a stand-in (`tests/plugins/action/`) that
+  Zuul's: a `no_log` command task registers no output. And it runs `playbooks/base/staging-reset.yaml`,
+  `rehearsal-reset.yaml` (AIDepartment#2249) and `cleanup.yaml` against a stand-in for each VM's reset, and a
+  stand-in sshd (paramiko) for each VM: a job with the staging or the rehearsal node posts one reset of that VM, puts
+  its pinned key (`node-host-keys.yaml`) in the job's known_hosts and proves it with one strict SSH connection; a VM
+  with another key, a node with no pin, or a VM that never answers SSH fails the job, and nothing runs on a VM whose
+  key is not the pin. A job without either node posts and pins nothing; `cleanup.yaml` resets each VM node the job had,
+  which a node's next job needs running before its first playbook (Zuul's setup); the base job resets after the guard,
+  before the checkout, and again in its last post-run, marked
+  `cleanup`. It also holds the configuration (AIDepartment#2695): the two VM labels alone have
+  `host-key-checking: false`, `providers.yaml` has no `host-key`, the pins are those two nodes', and the rehearsal's own
+  playbooks connect with `StrictHostKeyChecking=yes`.
+  It also runs `playbooks/base/memory-start.yaml` and `memory.yaml` (AIDepartment#2694) with the host's
+  `/proc/meminfo`, the pod's cgroup and the node's logs pointed at files of the test's own: a pod node's
+  `job-memory.json` has its label, its job, the host's `MemAvailable` as the job started and ended, and the pod's
+  `memory.peak`, `memory.max` and `memory.events`; a record without its start says so; the staging and rehearsal nodes
+  get none; a record that can't be made fails no job; and the base job records after the output directories exist and
+  in its first post-run, before the logs are stored.
+- `test_release_candidate.py` (AIDepartment#2556): `playbooks/publish/release-candidate.py` binds a gate record only to
+  the tree Zuul prepared and refuses another tree or shape. It writes Zuul's result file itself: every artifact named
+  `aid-release-candidate` that the job's own playbooks returned (written here through Zuul's real `zuul_return`, as an
+  untrusted playbook would) is removed, with a record, without one, and outside gate. `find` reads every page of
+  successful `aid-gate-aid-images` gate builds until the one whose artifact has the merged commit's tree, reading a
+  build whole when the list omits its artifacts, with no ceiling on the history it reads, writes nothing when the list
+  ends without one, and fails rather than answer "none" when zuul-web does not page. A push that leaves `VERSION`
+  alone (`--since`, the push's old head) asks zuul-web nothing; one whose old head the checkout lacks still asks. `playbooks/base/release-candidate.yaml` does the same under real
+  Ansible: the record becomes the build's artifact for that job in gate after a success alone, and a forged one never
+  survives. aid-release's build stage hands the record
+  to the script as `CI_RELEASE_CANDIDATE_FILE`, removes one an earlier run left, and asks zuul-web nothing for a stage
+  without `candidate`. `zuul_return` is a stand-in (`tests/plugins/action/`) that
   records what a playbook returns.
+- `test_image_candidate.py` (AIDepartment#2593): `playbooks/publish/image-candidate.py` binds an image job's record
+  (`aid-image-candidate`) only to the tree Zuul prepared, refuses another tree or shape, and removes a forged artifact
+  of its name, leaving the release's name to `release-candidate.py`. The jobs it looks for are the checkout's apps with
+  an image check, or the two infrastructure image jobs. `find` takes each job's newest successful gate build whose
+  artifact has the merged commit's tree, reading a build whole when the list omits its artifacts. It stops at a page
+  older than `ci/image-promotion.json`'s retention before the commit's time, writes an empty list when none has one, and
+  fails without a retention or when zuul-web does not page. `playbooks/base/image-candidate.yaml` does it under real
+  Ansible for each image job, in gate after a success alone, and for no other job. The build stage with
+  `image_candidates` hands the records to the script as `CI_IMAGE_CANDIDATES_FILE`, removes ones an earlier run left,
+  fails no stage when zuul-web cannot be reached, and asks zuul-web nothing for a stage without it.
 
+- `test_playbooks.py`'s `VmStartTest` runs `playbooks/vm/start.yaml` (AIDepartment#2695) against a stand-in for each VM's reset and status and a stand-in sshd: it posts one leased reset of that node's VM, asks its status until it runs, and waits for its sshd; a VM that never runs, an sshd that never answers or another node fails the job. `test_rehearsal.py` holds `zuul.d/vm.yaml`'s two jobs to their shape and runs the rehearsal's start through Zuul's own job graph.
+- `test_node_records.py` runs Zuul 14.3.0's own launcher methods for static nodes (`_registerStaticNodes`,
+  `_deRegisterStaticNodes`, compiled alone from its installed source) against stand-ins for its records: a node left in
+  its provider keeps its record whatever its label becomes, and this configuration retires both VM nodes' records or
+  registers them afresh with their labels' `host-key-checking` (AIDepartment#2695; "Re-registering a static node").
+- `test_rehearsal.py` runs `playbooks/rehearsal/` (AIDepartment#2557), the gate job `aid-gate-rehearsal`'s: its guard
+  lets only that job, in gate, on a pull request of AIDepartment hold the key, and refuses (not retried) any other
+  pipeline, project, job or a ref; `candidate.yaml` writes only the artifacts named `aid-release-candidate` to the node;
+  `rehearse.yaml` runs a stand-in for AIDepartment's `ci/zuul/rehearse.sh` from the checkout with the artifacts and
+  the findings' folder, the key `0600` for it alone and never in the output, gone afterwards whether the script removed
+  it or failed, and the script's exit status the job's. The job itself is held to its conditions: final, gate's guard
+  first, the secret on this job alone, the rehearsal node, and AIDepartment alone. And it runs last in a release's gate
+  (AIDepartment#2695): soft dependencies on every other voting job of AIDepartment's gate, staging's among them, so only
+  one release VM runs at a time beside a drained k3s node. Run through Zuul's own job graph: a job the plan leaves out
+  never skips it, and no non-voting job is among them, whose failure would skip it while the gate passed.
 - `test_publish.py` runs each stage of `playbooks/publish/` the same way, with a stand-in for AIDepartment's stage
   script that records what reached it: each stage's App token with only its permissions, or none; Zuul's pusher token
-  in `push` alone; both `0600` on the node, and gone, the App's revoked, when the stage ends, after a failure too; a
+  in `push` alone; the release key (AIDepartment#180) in `record` alone, and none in a `record` without `signing`; each
+  `0600` on the node, and gone, the App's revoked, when the stage ends, after a failure too; a
   `publish_endpoints` without a value failing before anything; and `report` only after a failure. It runs
   `playbooks/nightly/report.py`'s steps against stand-ins for Zuul's API and GitHub's issues: `decide` lets through
   only the pipeline whose time is 04:00 in Madrid, across both changes of the clock and after a wait past the other
@@ -172,6 +246,10 @@ is why the tests run Zuul's plugins.
   stand-in refuses the builds API's filters, as Zuul 14.3.0 does), for over an hour and to its deadline, with no
   credential; `report` closes the open `ci-nightly` issue on a pass, and opens it or comments on it otherwise. And
   `playbooks/nightly/report.yaml` under Zuul's Ansible: its App token is made only after `wait`, and revoked.
+- `test_pipelines.py` (AIDepartment#2243) checks `zuul.d/pipelines.yaml`'s check-only `recheck` trigger against
+  `re2` and Zuul 14.3.0's `GithubRefFilter.matchesRequiredStatuses`: bare `recheck` only, `permission: write`,
+  open current head with an existing `aid-zuul:aid/check:*` check run (blocking unvouched stranger heads and
+  `aid/check-external`), and no overlap with `gate`.
 
 ansible-core 2.18 runs on Python 3.11 to 3.13:
 
@@ -234,26 +312,19 @@ stages; cleanup post-run calls AID's `scratch-cleanup.sh`, including after cance
 The hook is mounted on the post node from the operator-owned ConfigMap. Failed
 admission or cleanup is reported, not retried or ignored.
 
-This companion intentionally leaves `publish_endpoints.CI_SCRATCH_LIFECYCLE` at `"0"`.
-The orchestrator sets it to `"1"` only after applying the merged node mounts, service
-and grants, draining old producers/consumers, and confirming the maintenance service.
-Gate's endpoints are activated in the same quiet window. No merge here applies a
-live manifest or enables registry rotation by itself.
+`publish_endpoints.CI_SCRATCH_LIFECYCLE` is `"1"`, and `aid-scratch-maintenance` is
+enrolled on `kristofk/AIDepartment` in `periodic-scratch` (`zuul.d/scratch.yaml`). Both
+went live together, at the merge of the activation change, in a quiet window after the
+merged node mounts, service and grants were applied and old producers/consumers drained.
+Gate's endpoints (`CI_SCRATCH_LIFECYCLE=1` in `zuul-gate`'s `gate-endpoints`) are the
+operator's, set in the same window.
 
 `periodic-scratch` defines the hourly pipeline and `aid-scratch-maintenance` the
 executor-only job. It holds the same semaphore and POSTs its own `zuul.build` to
-`http://scratch-control.arc-janitor.svc:8081/admit`. It is deliberately not enrolled
-on the project before rollout. To enable it during the activation window, add:
+`http://scratch-control.arc-janitor.svc:8081/admit`.
 
-```yaml
-- project:
-    name: kristofk/AIDepartment
-    periodic-scratch:
-      jobs:
-        - aid-scratch-maintenance
-```
-
-Disable that project enrollment before removing the service during rollback.
+Rollback goes first, before the service is removed: remove that enrolment, and set post's
+`CI_SCRATCH_LIFECYCLE` back to `"0"` (and gate's, in `gate-endpoints`). Otherwise every admission fails closed.
 `tests/test_scratch.py` exercises the real Ansible/Zuul plugins with hook and HTTP
 stand-ins: shared durable state, off-state, refusals and cleanup failures, maintenance
 request identity, hourly scheduling and job-wide semaphore/cleanup wiring. No private

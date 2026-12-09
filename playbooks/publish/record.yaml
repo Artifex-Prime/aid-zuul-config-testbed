@@ -8,3 +8,5 @@
         publish_stage: record
         publish_permissions: "{{ publish_stages.record.permissions }}"
         publish_pusher: "{{ publish_stages.record.pusher | default(false) }}"
+        # The release key (AIDepartment#180): the index's signatures are written here alone.
+        publish_signing: "{{ publish_stages.record.signing | default(false) }}"

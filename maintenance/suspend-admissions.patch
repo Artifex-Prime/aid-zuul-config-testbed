@@ -1,0 +1,33 @@
+--- a/zuul.d/pipelines.yaml
++++ b/zuul.d/pipelines.yaml
+@@ -335,6 +335,3 @@
+     precedence: low
+-    trigger:
+-      github:
+-        - event: push
+-          ref: ^refs/heads/main$
++    trigger: {}
+     # No reporter: a push has no pull request for GitHub's reporter. A failed release opens its issue (aid-release's
+@@ -359,5 +356,3 @@
+     precedence: high
+-    trigger:
+-      timer:
+-        - time: '0 2 * * *'
++    trigger: {}
+
+@@ -369,4 +364,2 @@
+     precedence: high
+-    trigger:
+-      timer:
+-        - time: '0 3 * * *'
++    trigger: {}
+--- a/zuul.d/scratch.yaml
++++ b/zuul.d/scratch.yaml
+@@ -7,6 +7,4 @@
+     post-review: true
+-    trigger:
+-      timer:
+-        - time: '0 * * * *'
++    trigger: {}
+
+ - job:

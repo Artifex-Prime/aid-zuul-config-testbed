@@ -5,6 +5,19 @@
 #   publish_stage         its stage: build, push, record or report
 #   publish_permissions   the App aid-release's permissions for this stage's token ([] for none)
 #   publish_pusher        whether the stage gets Zuul's token for the pusher (the secret aid_pusher)
+#   publish_candidate     whether the stage gets the gate's release candidate of this tree (AIDepartment#2556): the
+#                         record of the newest successful gate build of aid-gate-aid-images whose artifact
+#                         aid-release-candidate has this commit's tree, found on the executor from zuul-web
+#                         (release-candidate.py find), at CI_RELEASE_CANDIDATE_FILE; absent when there is none.
+#                         aid-release's build alone; optional, false
+#   publish_image_candidates  which image candidates of this tree the stage gets (AIDepartment#2593): apps or
+#                         infrastructure, the gate's candidates of those images that image-candidate.py find found on
+#                         the executor from zuul-web, at CI_IMAGE_CANDIDATES_FILE. A lookup that fails leaves no file
+#                         and fails no stage: AIDepartment's script decides whether it needs one. The build stages of
+#                         aid-publish-apps and aid-publish-images alone; optional, ''
+#   publish_signing       whether the stage gets the release key (the secret aid_release_signing, AIDepartment#180):
+#                         record's alone, which signs the release index (AIDepartment's ci/zuul/publish.md, "Release
+#                         signatures"); optional, false
 # and the job's variables: publish_endpoints, ThunderBox's endpoints for the image jobs, and zuul_web_root. What one
 # stage hands the next is in publish_root on the node (the scripts' ZUUL_STATE); the stage's tokens are in
 # publish_credentials, which the stage removes as it ends.
@@ -75,6 +88,107 @@
         mode: "0600"
       no_log: true
       when: publish_pusher | bool
+    - name: The release key, on the node for this stage
+      ansible.builtin.copy:
+        content: "{{ aid_release_signing.private_key }}"
+        dest: "{{ publish_credentials }}/release-signing-key"
+        mode: "0600"
+      no_log: true
+      when: publish_signing | default(false) | bool
+    - name: The gate's release candidate of this tree (AIDepartment#2556)
+      when: publish_candidate | default(false) | bool
+      block:
+        - name: No candidate an earlier run left on the node
+          ansible.builtin.file:
+            path: "{{ publish_root }}/release-candidate.json"
+            state: absent
+        - name: A directory of its own on the executor, for the record
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: -candidate
+          register: publish_candidate_dir
+          delegate_to: localhost
+        - name: The newest successful gate build that kept a candidate of this commit's tree
+          ansible.builtin.command:
+            argv:
+              - "{{ ansible_playbook_python }}"
+              - "{{ playbook_dir }}/release-candidate.py"
+              - find
+              - --zuul
+              - "{{ zuul_web_root }}"
+              - --tenant
+              - "{{ zuul.tenant }}"
+              - --src
+              - "{{ zuul.executor.work_root }}/{{ zuul.project.src_dir }}"
+              - --out
+              - "{{ hostvars[inventory_hostname].publish_candidate_dir.path }}/release-candidate.json"
+              # The push's old head: a merge that leaves VERSION alone releases nothing, and asks zuul-web nothing.
+              - --since
+              - "{{ zuul.oldrev }}"
+          register: publish_candidate_found
+          changed_when: false
+          delegate_to: localhost
+        - name: The candidate's record, on the node for the stage
+          ansible.builtin.copy:
+            src: "{{ publish_candidate_dir.path }}/release-candidate.json"
+            dest: "{{ publish_root }}/release-candidate.json"
+            mode: "0644"
+          when: (publish_candidate_found.stdout | from_json).found
+      always:
+        - name: The executor's record removed
+          ansible.builtin.file:
+            path: "{{ publish_candidate_dir.path }}"
+            state: absent
+          delegate_to: localhost
+          when: publish_candidate_dir.path is defined
+    - name: The gate's image candidates of this tree (AIDepartment#2593)
+      when: publish_image_candidates | default('') | length > 0
+      block:
+        - name: No image candidates an earlier run left on the node
+          ansible.builtin.file:
+            path: "{{ publish_root }}/image-candidates.json"
+            state: absent
+        - name: A directory of its own on the executor, for the records
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: -image-candidates
+          register: publish_image_candidates_dir
+          delegate_to: localhost
+        - name: The newest successful gate build of each image job that kept a candidate of this commit's tree
+          ansible.builtin.command:
+            argv:
+              - "{{ ansible_playbook_python }}"
+              - "{{ playbook_dir }}/image-candidate.py"
+              - find
+              - --zuul
+              - "{{ zuul_web_root }}"
+              - --tenant
+              - "{{ zuul.tenant }}"
+              - --src
+              - "{{ zuul.executor.work_root }}/{{ zuul.project.src_dir }}"
+              - --out
+              - "{{ hostvars[inventory_hostname].publish_image_candidates_dir.path }}/image-candidates.json"
+              - --jobs
+              - "{{ publish_image_candidates }}"
+          register: publish_image_candidates_found
+          changed_when: false
+          # Not the stage's failure: a merge that publishes no image needs no candidate, and AIDepartment's script
+          # fails one that needs a candidate it was not given, once its ci/image-promotion.json requires one.
+          failed_when: false
+          delegate_to: localhost
+        - name: The candidates' records, on the node for the stage
+          ansible.builtin.copy:
+            src: "{{ publish_image_candidates_dir.path }}/image-candidates.json"
+            dest: "{{ publish_root }}/image-candidates.json"
+            mode: "0644"
+          when: publish_image_candidates_found.rc == 0
+      always:
+        - name: The executor's records removed
+          ansible.builtin.file:
+            path: "{{ publish_image_candidates_dir.path }}"
+            state: absent
+          delegate_to: localhost
+          when: publish_image_candidates_dir.path is defined
     - name: "{{ publish_script }} {{ publish_stage }}"
       ansible.builtin.command:
         argv: ["./{{ publish_script }}", "{{ publish_stage }}"]
@@ -85,7 +199,13 @@
              'ZUUL_BUILD': zuul.build, 'ZUUL_BUILD_URL': zuul_web_root ~ '/t/' ~ zuul.tenant ~ '/build/' ~ zuul.build,
              'ZUUL_STATE': publish_root,
              'CI_GITHUB_TOKEN_FILE': (publish_credentials ~ '/github-token') if publish_permissions | length > 0 else '',
-             'CI_PUBLISH_TOKEN_FILE': (publish_credentials ~ '/pusher-token') if publish_pusher | bool else ''}) }}
+             'CI_PUBLISH_TOKEN_FILE': (publish_credentials ~ '/pusher-token') if publish_pusher | bool else '',
+             'CI_RELEASE_CANDIDATE_FILE':
+               (publish_root ~ '/release-candidate.json') if publish_candidate | default(false) | bool else '',
+             'CI_IMAGE_CANDIDATES_FILE':
+               (publish_root ~ '/image-candidates.json') if publish_image_candidates | default('') | length > 0 else '',
+             'CI_RELEASE_SIGNING_KEY_FILE':
+               (publish_credentials ~ '/release-signing-key') if publish_signing | default(false) | bool else ''}) }}
   always:
     - name: The stage's tokens removed from the node
       ansible.builtin.file:

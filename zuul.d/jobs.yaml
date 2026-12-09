@@ -14,7 +14,17 @@
     # The last post-run of every job, since a child's post-run playbooks run before its parent's: whatever a job's own
     # post-run left in ~/zuul-output/logs is stored too.
     post-run:
+      # A pod node's memory record (AIDepartment#2694): its peak after every playbook of the job's own, into the logs
+      # that post-logs.yaml stores next.
+      - playbooks/base/memory.yaml
       - playbooks/base/post-logs.yaml
+      # AIDepartment's aid-gate-aid-images: no artifact aid-release-candidate but this step's, and in gate after a
+      # success the release's candidate, bound to the tree Zuul prepared (AIDepartment#2556). Every other job: nothing.
+      # Before cleanup.yaml and after every playbook of the job's own, so the last to write its result file.
+      - playbooks/base/release-candidate.yaml
+      # AIDepartment's gate jobs that build an image post would publish: the same for aid-image-candidate
+      # (AIDepartment#2593).
+      - playbooks/base/image-candidate.yaml
       # After every job, also one that failed or was aborted (`cleanup`: Zuul runs it then too; the job attribute for
       # that is deprecated in Zuul 14.3): the staging node back to its image (AIDepartment#1655).
       - name: playbooks/base/cleanup.yaml

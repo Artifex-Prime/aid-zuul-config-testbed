@@ -1,0 +1,29 @@
+# AIDepartment#2694: each job pod's memory record, its first half. Imported by pre.yaml once the output directories
+# exist: the host's MemAvailable as the job's pod starts, which is what the launcher's admission by memory compares
+# (AIDepartment's ci/zuul/memory-admission.md). memory.yaml, the base job's first post-run, completes the record with
+# the pod's own peak. Only on a pod node (a label aid-…-pod-node); the staging and rehearsal VMs are left alone. A pod
+# sees the host's /proc/meminfo unchanged. Nothing here may fail a job: a record that can't be made is skipped, and
+# says why in the build's log.
+
+- hosts: all
+  gather_facts: false
+  tasks:
+    - name: The host's available memory as the job's pod starts
+      when: nodepool.label | default('') is match('aid-.+-pod-node$')
+      block:
+        - name: Read the host's memory
+          ansible.builtin.slurp:
+            src: /proc/meminfo
+          register: memory_meminfo
+        - name: Keep it for the job's memory record
+          ansible.builtin.copy:
+            dest: ~/zuul-output/logs/job-memory-start.json
+            mode: "0644"
+            content: >-
+              {{ {'at': now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ'),
+                  'memAvailable': memory_meminfo.content | b64decode | regex_search('(?m)^MemAvailable:.*$')}
+                 | to_json }}
+      rescue:
+        - name: No memory record for this job
+          ansible.builtin.debug:
+            msg: "The job's memory record is skipped: {{ ansible_failed_result.msg | default('unknown') }}"

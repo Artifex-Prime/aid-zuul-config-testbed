@@ -1,0 +1,28 @@
+# The base job's post-run after the logs (zuul.d/jobs.yaml), for AIDepartment's gate jobs that build an image post
+# would publish (aid-gate-image-<app>, aid-gate-farm-worker, aid-gate-zuul-node-image): an image's candidate
+# (AIDepartment#2593; its ci/zuul/publish.md, "Promotion"), as release-candidate.yaml beside it does a release's. The
+# job kept the images it built and checked and wrote their record to its logs, aid-image-candidate.json, which
+# fetch-output brought to the executor. That record is untrusted code's claim, and so is anything the job's playbooks
+# returned with zuul_return.
+#
+# Here, trusted and after every playbook of the job's own, the result file loses every artifact named
+# aid-image-candidate the job's own playbooks returned, in any pipeline and whatever the result: only this step names
+# one. Then, in gate after a success, the record is refused unless its tree is the tree of the state Zuul's merger
+# prepared for the item, on the executor, and is added as the build's artifact aid-image-candidate, which the build
+# stages of aid-publish-apps and aid-publish-images find by the merged commit's tree (playbooks/publish/stage.yaml).
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: The image candidate's artifact, from this step alone, bound to the tree Zuul prepared
+      when:
+        # playbooks/publish/image-candidate.py's JOB, the jobs AIDepartment's ci/zuul/gate.mjs names.
+        - zuul.job is regex('^aid-gate-(image-[a-z][a-z0-9-]*|farm-worker|zuul-node-image)$')
+        - zuul.project.canonical_name == 'github.com/kristofk/AIDepartment'
+      ansible.builtin.command:
+        argv: >-
+          {{ [ansible_playbook_python, playbook_dir ~ '/../publish/image-candidate.py', 'bind',
+              '--results', zuul.executor.result_data_file,
+              '--record', zuul.executor.log_root ~ '/aid-image-candidate.json',
+              '--src', zuul.executor.work_root ~ '/' ~ zuul.project.src_dir]
+             + (['--bind'] if zuul.pipeline == 'gate' and zuul_success | default(false) | bool else []) }}
+      changed_when: false

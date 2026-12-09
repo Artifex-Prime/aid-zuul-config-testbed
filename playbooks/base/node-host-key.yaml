@@ -1,0 +1,45 @@
+# A VM node's pinned host key, proven (AIDepartment#2695): included by staging-reset.yaml and rehearsal-reset.yaml for
+# the node they reset, after the reset and before any job playbook. Zuul's launcher does not scan these nodes (their
+# labels have `host-key-checking: false`, AIDepartment#2695), so the job's known_hosts has no key
+# for them until this puts the pin there (node-host-keys.yaml, the one copy):
+#   - the job's untrusted playbooks then connect strictly: Zuul overrides their ansible_ssh_common_args, so the
+#     inventory's StrictHostKeyChecking=false for a node without scanned keys does not reach them, and ssh refuses any
+#     other key;
+#   - and this play's last task connects once with StrictHostKeyChecking=yes, which ssh completes only if the VM signs
+#     the key exchange with the pinned key, and authenticates, before any job playbook connects. A missing pin, another
+#     key or no answer fails the job.
+# Trusted playbooks after it keep the inventory's StrictHostKeyChecking=false, which Zuul sets for a node it has no keys
+# for and a playbook can override only for its own plays: the rehearsal's own playbooks, which bring the node its
+# key, do (playbooks/rehearsal/).
+- name: The node's pinned host key
+  ansible.builtin.set_fact:
+    node_pin_host: "{{ ansible_host if (ansible_port | default(22) | int) == 22 else '[' ~ ansible_host ~ ']:' ~ ansible_port }}"
+    node_pin_key: "{{ node_host_keys[ansible_host] | default('') }}"
+
+- name: Refuse a node with no pinned key
+  ansible.builtin.assert:
+    that: node_pin_key is match('^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/=]+$')
+    fail_msg: "no pinned host key for {{ ansible_host }} in playbooks/base/node-host-keys.yaml"
+
+- name: Put the pinned key in the job's known_hosts
+  ansible.builtin.lineinfile:
+    path: "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/known_hosts"
+    line: "{{ node_pin_host }} {{ node_pin_key }}"
+    create: true
+    mode: "0600"
+  delegate_to: localhost
+
+- name: Wait for the node's new VM to answer SSH
+  ansible.builtin.wait_for:
+    host: "{{ ansible_host }}"
+    port: "{{ ansible_port | default(22) | int }}"
+    search_regex: "SSH-2.0-"
+    delay: 5
+    timeout: 300
+  delegate_to: localhost
+
+- name: Prove the node's host key with one SSH connection, refused on any other key
+  ansible.builtin.raw: "true"
+  vars:
+    ansible_ssh_common_args: "-o StrictHostKeyChecking=yes"
+  changed_when: false

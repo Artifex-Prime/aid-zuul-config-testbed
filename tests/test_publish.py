@@ -33,7 +33,8 @@ def token(name):
     return {"path": path, "value": open(path).read(), "mode": stat.S_IMODE(os.stat(path).st_mode)}
 seen = {"argv": sys.argv[1:], "cwd": os.getcwd(),
         "env": {k: v for k, v in os.environ.items() if k.startswith(("ZUUL_", "BUILDKIT_", "CI_", "KUBERNETES_"))},
-        "github": token("CI_GITHUB_TOKEN_FILE"), "pusher": token("CI_PUBLISH_TOKEN_FILE")}
+        "github": token("CI_GITHUB_TOKEN_FILE"), "pusher": token("CI_PUBLISH_TOKEN_FILE"),
+        "signing": token("CI_RELEASE_SIGNING_KEY_FILE")}
 with open(os.path.join(os.environ["ZUUL_STATE"], "seen-" + sys.argv[1] + ".json"), "w") as handle:
     json.dump(seen, handle)
 sys.exit(int(os.environ.get("TEST_EXIT", "0")))
@@ -43,7 +44,11 @@ ENDPOINTS = {"BUILDKIT_HOST": "tcp://buildkitd:1234", "CI_SCRATCH_REGISTRY": "sc
              "CI_PUBLISH_AUDIENCE": "thunderbox-registry", "CI_PUBLISH_TIMEOUT_SECONDS": "900",
              "KUBERNETES_SERVICE_HOST": "kubernetes.default.svc", "KUBERNETES_SERVICE_PORT": "443"}
 STAGES = {"build": {"permissions": ["contents=read"]}, "push": {"permissions": [], "pusher": True},
-          "record": {"permissions": ["contents=write"]}, "report": {"permissions": ["issues=write"]}}
+          "record": {"permissions": ["contents=write"], "signing": True}, "report": {"permissions": ["issues=write"]}}
+# A stand-in for the release key (AIDepartment#180): only its handling is tested, never its use.
+SIGNING = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIFj1VqY7P0lw4o3mS3n1rS0ZfQhXhR0aT2aZ9Yk6l5bN\n-----END PRIVATE KEY-----\n"
+
+
 
 
 class StagePlaybookTest(unittest.TestCase):
@@ -74,10 +79,14 @@ class StagePlaybookTest(unittest.TestCase):
         self.addCleanup(os.environ.pop, "TEST_EXIT", None)
         return ansible(os.path.join(self.work, "playbooks", "publish", f"{stage}.yaml"), {
             "zuul": {"job": "aid-publish-apps", "pipeline": "post", "tenant": "aid", "build": "b" * 32,
-                     "oldrev": "1" * 40, "newrev": "2" * 40, "project": {"src_dir": self.src}},
-            "zuul_success": success, "zuul_web_root": "https://zuul.example",
+                     "oldrev": "1" * 40, "newrev": "2" * 40, "project": {"src_dir": self.src},
+                     # The executor's copy of the project is at work_root/src_dir; src_dir is absolute here.
+                     "executor": {"work_root": ""}},
+            "zuul_success": success, "zuul_web_root": getattr(self, "web_root", "https://zuul.example"),
             "aid_release_github": {"app_id": stub_github.APP_ID, "private_key": PEM.decode()}, "aid_pusher": PUSHER,
-            "publish_script": "ci/zuul/publish/apps.sh", "publish_stages": STAGES, "publish_endpoints": endpoints,
+            "aid_release_signing": {"private_key": SIGNING},
+            "publish_script": "ci/zuul/publish/apps.sh", "publish_stages": getattr(self, "stages", STAGES),
+            "publish_endpoints": endpoints,
             "publish_root": self.root, "publish_credentials": self.credentials}, self.work,
             # The play's host is the node, and delegate_to: localhost reaches another host, as on Zuul's executor: a
             # variable registered on the node is not localhost's (AIDepartment#1615).
@@ -91,6 +100,7 @@ class StagePlaybookTest(unittest.TestCase):
         self.assertNotIn(b"".join(PEM.splitlines()[1:-1]).decode()[:40], output, "the App's key is in the output")
         for secret in stub.secrets() + [PUSHER]:
             self.assertNotIn(secret, output, "a JWT, the App's token or the pusher's is in the output")
+        self.assertNotIn(SIGNING.splitlines()[1], output, "the release key is in the output")
 
     def assertGone(self):
         self.assertFalse(os.path.exists(self.credentials), "the stage's tokens were left on the node")
@@ -106,6 +116,7 @@ class StagePlaybookTest(unittest.TestCase):
         self.assertEqual(seen["github"]["value"], stub_github.TOKEN)
         self.assertEqual(seen["github"]["mode"], 0o600)
         self.assertIsNone(seen["pusher"], "build has no pusher token")
+        self.assertIsNone(seen["signing"], "build has no release key")
         self.assertEqual(stub.calls[1]["body"]["permissions"], {"contents": "read"})
         self.assertTrue(stub.revoked(), "the stage's token is revoked when it ends")
         for key, value in {**ENDPOINTS, "ZUUL_PIPELINE": "post", "ZUUL_OLDREV": "1" * 40, "ZUUL_NEWREV": "2" * 40,
@@ -122,9 +133,30 @@ class StagePlaybookTest(unittest.TestCase):
         seen = self.seen("push")
         self.assertEqual((seen["pusher"]["value"], seen["pusher"]["mode"]), (PUSHER, 0o600))
         self.assertIsNone(seen["github"])
+        self.assertIsNone(seen["signing"], "push has no release key")
         self.assertEqual(stub.routes(), [], "push asked GitHub for nothing")
         self.assertNoSecret(stub, output)
         self.assertGone()
+
+    def test_record_gets_the_release_key_alone_beside_its_write_token(self):
+        with stub_github.StubGitHub(KEY.public_key(), granted={"contents": "write"}) as stub:
+            status, output, _ = self.run_stage(stub, "record")
+        self.assertEqual(status, 0, output)
+        seen = self.seen("record")
+        self.assertEqual((seen["signing"]["value"], seen["signing"]["mode"]), (SIGNING, 0o600))
+        self.assertEqual(seen["signing"]["path"], os.path.join(self.credentials, "release-signing-key"))
+        self.assertIsNone(seen["pusher"], "record has no pusher token")
+        self.assertNoSecret(stub, output)
+        self.assertGone()
+
+    def test_a_record_stage_without_signing_gets_no_release_key(self):
+        stages = {**STAGES, "record": {"permissions": ["contents=write"]}}
+        with stub_github.StubGitHub(KEY.public_key(), granted={"contents": "write"}) as stub:
+            self.stages = stages
+            status, output, _ = self.run_stage(stub, "record")
+        self.assertEqual(status, 0, output)
+        self.assertIsNone(self.seen("record")["signing"])
+        self.assertEqual(self.seen("record")["env"]["CI_RELEASE_SIGNING_KEY_FILE"], "")
 
     def test_a_failed_stage_fails_and_still_revokes_and_removes_its_tokens(self):
         with stub_github.StubGitHub(KEY.public_key()) as stub:

@@ -1,0 +1,13 @@
+# The pinned SSH host keys of the two VM nodes on ThunderBox (AIDepartment#2695): the one place they are written.
+# staging-reset.yaml and rehearsal-reset.yaml put a node's key in the job's known_hosts and prove it with one SSH
+# handshake before any job playbook runs; a VM that shows any other key fails the job. zuul.d/providers.yaml has no copy:
+# Zuul 14.3.0's static driver accepts a node's `host-key` but never uses it, and the two labels have
+# `host-key-checking: false`, so the launcher scans neither node (their VMs run only during their own jobs).
+#
+# Each key is the image's (ThunderBox's ci/<node>/provision.sh makes a new one with every image and prints it): a new
+# image's key replaces its line here, in a pull request merged before the image is used.
+node_host_keys:
+  # AIDepartment#1655: ThunderBox's ci/staging-node.yml.
+  staging-node.zuul-staging.svc.cluster.local: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILNgRXMvdQspHmm7GrBmWLPROwmBlrw1u5SbIUCUwFS1
+  # AIDepartment#2249: ThunderBox's ci/rehearsal-node.yml.
+  rehearsal-node.zuul-staging.svc.cluster.local: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOuVsztPV+xsDpBX+zpLBAXI0Fh8dZYMrO5hDV3U3Uei
