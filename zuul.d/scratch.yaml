@@ -5,9 +5,7 @@
     description: Hourly scratch-registry maintenance under producer exclusion.
     manager: independent
     post-review: true
-    trigger:
-      timer:
-        - time: '0 * * * *'
+    trigger: {}
 
 - job:
     name: aid-scratch-maintenance

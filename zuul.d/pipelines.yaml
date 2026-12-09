@@ -319,10 +319,7 @@
     manager: supercedent
     post-review: true
     precedence: low
-    trigger:
-      github:
-        - event: push
-          ref: ^refs/heads/main$
+    trigger: {}
     # No reporter: a push has no pull request for GitHub's reporter. A failed release opens its issue (aid-release's
     # post-run, AIDepartment#1350); AID's events from Zuul are AIDepartment#1526. Each build is in Zuul's database and
     # its API (/api/tenant/aid/builds?pipeline=post).
@@ -343,9 +340,7 @@
     manager: independent
     post-review: true
     precedence: high
-    trigger:
-      timer:
-        - time: '0 2 * * *'
+    trigger: {}
 
 - pipeline:
     name: periodic-0300
@@ -353,6 +348,4 @@
     manager: independent
     post-review: true
     precedence: high
-    trigger:
-      timer:
-        - time: '0 3 * * *'
+    trigger: {}
